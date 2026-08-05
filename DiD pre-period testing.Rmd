@@ -1,0 +1,186 @@
+---
+title: "DiD pre-period testing"
+output: html_document
+date: "2026-07-08"
+---
+
+## Purpose
+The purpose of this code is to test if BC, AB, ON, QC, fulfill the parallel trends assumption.
+Edit: they do not!
+
+ON: partial ban, JUL 1,  2020
+BC: partial ban, SEP 15, 2020
+QC: full ban,    OCT 31, 2023
+AB: no ban
+
+```{r}
+library(tidyverse)
+```
+
+```{r}
+getwd()
+data <- read.csv("~/Desktop/CHAITON_PROJECT/e-cig VAR/current_wd/monthly_total_sales_noON.csv")
+data$date <- as.Date(data$date)
+
+old_data = data
+data <- subset(data, region == "ON"| region == "AB" | region == "QC" | region == "BC") %>% drop_na()
+data
+```
+```{r}
+library(ggplot2)
+
+data %>%
+  filter(region %in% c("AB", "ON", "BC")) %>%
+  group_by(region, date) %>%
+  summarise(mean_sales = mean(cig_sales)) %>%
+  ggplot(aes(x = date, y = mean_sales, colour = region)) +
+  geom_line() +
+  geom_vline(xintercept = as.Date("2020-07-01"), linetype = "dashed") + #ON cutoff
+  geom_vline(xintercept = as.Date("2020-09-15"), linetype = "dashed") #BC cutoff
+```
+```{r}
+data %>%
+  filter(region %in% c("AB", "ON", "BC")) %>%
+  group_by(region, date) %>%
+  summarise(mean_sales = mean(ecig_sales)) %>%
+  ggplot(aes(x = date, y = mean_sales, colour = region)) +
+  geom_line() +
+  geom_vline(xintercept = as.Date("2020-07-01"), linetype = "dashed") + #ON cutoff
+  geom_vline(xintercept = as.Date("2020-09-15"), linetype = "dashed") #BC cutoff
+```
+# BC
+```{r}
+treatment_date_BC = as.Date("2020-09-15") #
+
+df <- data %>%
+  mutate(t = year(date) * 12 + month(date)) #need to convert date
+
+df <- df %>%
+  filter(region == "AB" | region == "BC") |>
+  mutate(G = case_when(
+    region == "BC" ~ year(treatment_date_BC) * 12 + month(treatment_date_BC),
+    region == "AB" ~ 0))#never treated
+
+
+```
+
+```{r}
+#sanity check, need 0 rows
+df %>%
+  group_by(region) %>%
+  summarise(n_G = n_distinct(G)) %>%
+  filter(n_G > 1)
+
+df <- df %>%
+  mutate(region_id = as.numeric(factor(region)))
+```
+
+```{r}
+library(did)
+
+attgt_cig <- att_gt(yname  = "cig_sales",
+                    tname  = "t",
+                    idname = "region_id",
+                    gname  = "G",
+                    data   = df,
+                    control_group = "notyettreated",
+                    est_method = "dr")
+
+attgt_ecig <- att_gt(yname  = "ecig_sales",
+                     tname  = "t",
+                     idname = "region_id",
+                     gname  = "G",
+                     data   = df,
+                     control_group = "notyettreated",
+                     est_method = "dr")
+
+
+#check parallel test
+ggdid(attgt_cig) 
+
+ggdid(attgt_ecig)
+
+
+```
+
+
+#ALL THREE
+
+```{r}
+data_id <- data %>%
+  filter(region %in% c("ON", "AB", "BC")) %>%
+  mutate(time_period = as.integer(format(as.Date(date), "%Y")) * 12 + 
+           as.integer(format(as.Date(date), "%m")),
+         gvar = case_when(region == "ON" ~ 2020 * 12 + 7,
+                          region == "BC" ~ 2020 * 12 + 9,
+                          region == "AB" ~ 0),
+         region_id = as.numeric(factor(region)),)
+
+cs_bc <- att_gt(yname = "cig_sales",
+                gname = "gvar",
+                idname = "region_id",
+                tname = "time_period",
+                data = data_id,
+                control_group = "nevertreated",
+                est_method = "dr")
+
+es_bc <- aggte(cs_bc, type = "dynamic")
+summary(es_bc)  # check if pre-period coefficients are jointly significant
+ggdid(es_bc)
+```
+
+
+
+#QUEBEC CHECK
+
+
+```{r}
+treatment_date_QC = as.Date("2023-10-31")
+
+df <- data %>%
+  mutate(t = year(date) * 12 + month(date))
+
+df <- df %>%
+  filter(region == "AB" | region == "QC") |>
+  mutate(G = case_when(region == "QC" ~ year(treatment_date_QC) * 12 + month(treatment_date_QC),
+                       region == "AB" ~ 0))  #never treated
+
+
+```
+
+```{r}
+#sanity check, 0 rows
+df %>%
+  group_by(region) %>%
+  summarise(n_G = n_distinct(G)) %>%
+  filter(n_G > 1)
+
+df <- df %>%
+  mutate(region_id = as.numeric(factor(region)))
+```
+
+```{r}
+library(did)
+
+attgt_cig <- att_gt(yname  = "cig_sales",
+                    tname  = "t",
+                    idname = "region_id",
+                    gname  = "G",
+                    data   = df,
+                    control_group = "notyettreated",
+                    est_method = "dr")
+
+attgt_ecig <- att_gt(yname  = "ecig_sales",
+                     tname  = "t",
+                     idname = "region_id",
+                     gname  = "G",
+                     data   = df,
+                     control_group = "notyettreated",
+                     est_method = "dr")
+
+#parallel test
+ggdid(attgt_cig) 
+
+ggdid(attgt_ecig)
+
+```

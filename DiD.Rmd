@@ -1,0 +1,409 @@
+---
+title: "flavours_VAR"
+output: html_document
+date: "2025-12-27"
+---
+
+```{r}
+library(tidyverse)
+library(tidyr)
+library(dplyr)
+library(did)
+library(ggplot2)
+library(lubridate)
+library(cowplot)
+```
+
+#setting up
+```{r}
+
+getwd()
+data <- read.csv("~/Desktop/CHAITON_PROJECT/e-cig VAR/current_wd/monthly_total_sales_noON.csv")
+data$date <- as.Date(data$date)
+
+old_data = data
+data <- subset(data, region == "ON"| region == "AB") %>% drop_na()
+data
+```
+
+
+```{r}
+treated_region <- "ON"
+treatment_date <- as.Date("2020-07-01")
+
+```
+
+```{r}
+#plot 
+old_data %>%
+  filter(region != "Canada" & region!= "Canada, without ON") %>% 
+  group_by(region, date) %>%
+  summarise(ecig_sales = mean(ecig_sales), .groups = "drop") %>%
+  ggplot(aes(date, ecig_sales, color = region)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  labs(title = "Outcome trends by region",
+       y = "Outcome",
+       x = "Time") +
+  theme_minimal()
+```
+#PRE-TESTING FOR PARALLEL
+```{r}
+data %>%
+  group_by(region, date) %>%
+  summarise(cig_sales = mean(cig_sales), .groups = "drop") %>%
+  ggplot(aes(date, cig_sales, color = region)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  labs(title = "Outcome trends by region",
+       y = "Outcome",
+       x = "Time") +
+  theme_minimal()
+
+data %>%
+  group_by(region, date) %>%
+  summarise(cig_sales = mean(ecig_sales), .groups = "drop") %>%
+  ggplot(aes(date, cig_sales, color = region)) +
+  geom_line(linewidth = 1) +
+  geom_vline(xintercept = treatment_date, linetype = "dashed") +
+  labs(title = "Outcome trends by region",
+       y = "Outcome",
+       x = "Time") +
+  theme_minimal()
+```
+
+```{r}
+df <- data %>%
+  mutate(t = year(date) * 12 + month(date))
+
+
+df <- df %>%
+  mutate(G = case_when(region == "ON" ~ year(treatment_date) * 12 + month(treatment_date),
+                       TRUE ~ 0)) #never treated
+
+```
+
+```{r}
+#sanity check, 0 rows
+df %>%
+  group_by(region) %>%
+  summarise(n_G = n_distinct(G)) %>%
+  filter(n_G > 1)
+
+df <- df %>%
+  mutate(region_id = as.numeric(factor(region)))
+```
+
+```{r}
+attgt_cig <- att_gt(yname  = "cig_sales",
+                    tname  = "t",
+                    idname = "region_id",
+                    gname  = "G",
+                    data   = df,
+                    control_group = "notyettreated",
+                    est_method = "dr")
+
+attgt_ecig <- att_gt(yname  = "ecig_sales",
+                     tname  = "t",
+                     idname = "region_id",
+                     gname  = "G",
+                     data   = df,
+                     control_group = "notyettreated",
+                     est_method = "dr")
+
+ggdid(attgt_cig) 
+
+ggdid(attgt_ecig)
+
+```
+
+#DID, without restricted pre-period
+```{r}
+data
+
+data <- data %>%
+  mutate(
+    treat = ifelse(region == treated_region, 1, 0),
+    post  = ifelse(date >= treatment_date, 1, 0),
+    did   = treat * post
+  )
+```
+
+
+#RESTRICTED PRE-PERIOD (one used in paper)
+```{r}
+#restricting pre-period
+df_est <- data %>%
+  filter(date >= as.Date("2019-07-01"))
+
+didreg_cig = lm(cig_sales ~ treat + post + did, data = df_est)
+summary(didreg_cig)
+
+confint(didreg_cig)
+
+didreg_ecig = lm(ecig_sales ~ treat + post + did, data = df_est)
+summary(didreg_ecig)
+
+confint(didreg_ecig)
+```
+
+```{r}
+
+```
+
+
+
+#PLOTTING
+see https://www.princeton.edu/~otorres/DID101.pdf slides for EXACTLY what to do 
+will use 3 time points for graph and change the labels
+
+use intercept and b1 coefficient (post) to get alberta line.
+```{r}
+#get bs
+coefs_cig = coef(didreg_cig)
+cig_b0 = coefs_cig["(Intercept)"]
+cig_b1 = coefs_cig["post"]
+cig_b2 = coefs_cig["treat"]
+cig_b3 = coefs_cig["did"]
+
+coefs_ecig = coef(didreg_ecig)
+ecig_b0 = coefs_ecig["(Intercept)"]
+ecig_b1 = coefs_ecig["post"]
+ecig_b2 = coefs_ecig["treat"]
+ecig_b3 = coefs_ecig["did"]
+```
+
+```{r}
+#alberta line starts w intercept and ends with intercept + b1. will do 3 timepoints for graph
+alberta_cig_obs = unname(c(cig_b0, cig_b0 + 0.5*cig_b1, cig_b0 + cig_b1))
+alberta_ecig_obs = unname(c(ecig_b0, ecig_b0 + 0.5*ecig_b1, ecig_b0 + ecig_b1))
+
+alberta_cig_obs
+alberta_ecig_obs
+```
+
+use intercept and b2 coeff (treated) to get start of ontario line
+```{r}
+ontario_cig_cf = alberta_cig_obs + cig_b2
+ontario_ecig_cf = alberta_ecig_obs + ecig_b2
+
+#sanity check
+all.equal(ontario_ecig_cf[3] - ontario_ecig_cf[1], 
+          unname(ecig_b1), 
+          alberta_ecig_obs[3] - alberta_ecig_obs[1],
+          ontario_ecig_cf[3] - ontario_ecig_cf[1],
+          alberta_ecig_obs[3] - alberta_ecig_obs[1])
+
+```
+
+use b3 to find final point of ontario line
+
+```{r}
+ontario_cig_obs = ontario_cig_cf
+ontario_ecig_obs = ontario_ecig_cf
+
+ontario_cig_obs[3] = ontario_cig_obs[3] + cig_b3
+ontario_ecig_obs[3] = ontario_ecig_obs[3] + ecig_b3
+```
+
+```{r}
+plot_df = data.frame(
+          "time" = 1:3, 
+          "AB cig obs" = alberta_cig_obs, 
+          "ON cig obs" = ontario_cig_obs, 
+          "ON cig cf" = ontario_cig_cf, 
+          "AB ecig obs" = alberta_ecig_obs, 
+          "ON ecig obs" = ontario_ecig_obs, 
+          "ON ecig cf" = ontario_ecig_cf)
+```
+
+#plot
+```{r}
+
+cutoff <- as.Date("2020-07-01")
+
+actual_data <- df_est %>%
+  filter(region %in% c("AB", "ON")) %>%
+  group_by(region, date) %>%
+  summarise(cig_sales = mean(cig_sales), .groups = "drop") %>%
+  mutate(
+    # map dates to 1-3 scale: pre = 1 to 2, post = 2 to 3
+    time_scaled = ifelse(date < cutoff,
+                         1 + as.numeric(date - min(date)) / as.numeric(cutoff - min(date)),
+                         2 + as.numeric(date - cutoff) / as.numeric(max(date) - cutoff)))
+
+ggplot(plot_df, aes(x = time)) +
+  geom_line(data = actual_data %>% filter(region == "ON"),
+            aes(x = time_scaled, y = cig_sales / 10^7),
+            color = "#FFC107", alpha = 0.2, linewidth = 0.5) +
+  geom_line(data = actual_data %>% filter(region == "AB"),
+            aes(x = time_scaled, y = cig_sales / 10^7),
+            color = "#D81B60", alpha = 0.2, linewidth = 0.5) +
+  geom_line(aes(y = ON.cig.obs/(10^7), color = "ON Observed"),
+            linewidth = 1) +
+  geom_line(aes(y = ON.cig.cf/(10^7), color = "ON Counterfactual"),
+            linetype = "dashed", linewidth = 1) +
+  geom_line(aes(y = AB.cig.obs/(10^7), color = "AB Observed"),
+            linewidth = 1) +
+  geom_vline(xintercept = 2,
+             color = "black",
+             linewidth = 0.5) + 
+  scale_x_continuous(limits = c(0.5, 3.5), 
+                     breaks = c(1, 2, 3),
+                     labels = c("Pre-period", "Intervention", "Post-period"),
+                      expand = c(0, 0)) + #no auto-padding
+  scale_color_manual(values = c("ON Observed"       = "#FFC107",
+                                "ON Counterfactual" = "#417B9C",
+                                "AB Observed"       = "#D81B60")) +
+  labs(x = NULL,
+       y = "Cigarette sales (10^7)",
+       color = NULL) +
+  ylim(0, 100) +
+  theme_cowplot() +
+  theme(legend.position = "bottom", legend.justification = "centre")
+
+```
+
+
+```{r}
+
+actual_data_e <- df_est %>%
+  filter(region %in% c("AB", "ON")) %>%
+  group_by(region, date) %>%
+  summarise(ecig_sales = mean(ecig_sales), .groups = "drop") %>%
+  mutate(
+    # map dates to 1-3 scale: pre = 1 to 2, post = 2 to 3
+    time_scaled = ifelse(date < cutoff,
+                         1 + as.numeric(date - min(date)) / as.numeric(cutoff - min(date)),
+                         2 + as.numeric(date - cutoff) / as.numeric(max(date) - cutoff)))
+
+ggplot(plot_df, aes(x = time)) +
+  geom_line(data = actual_data_e %>% filter(region == "ON"),
+            aes(x = time_scaled, y = ecig_sales / 10^5),
+            color = "#FFC107", alpha = 0.2, linewidth = 0.5) +
+  geom_line(data = actual_data_e %>% filter(region == "AB"),
+            aes(x = time_scaled, y = ecig_sales / 10^5),
+            color = "#D81B60", alpha = 0.2, linewidth = 0.5) +
+  geom_line(aes(y = ON.ecig.obs/(10^5), color = "ON Observed"),
+            linewidth = 1) +
+  geom_line(aes(y = ON.ecig.cf/(10^5), color = "ON Counterfactual"),
+            linetype = "dashed", linewidth = 1) +
+  geom_line(aes(y = AB.ecig.obs/(10^5), color = "AB Observed"),
+            linewidth = 1) +
+  geom_vline(xintercept = 2,
+             color = "black",
+             linewidth = 0.5) + 
+  scale_x_continuous(limits = c(0.5, 3.5),
+                     breaks = c(1, 2, 3),
+                     labels = c("Pre-period", "Intervention", "Post-period"),
+                     expand = c(0, 0)) +
+  scale_color_manual(values = c("ON Observed"       = "#FFC107",
+                                "ON Counterfactual" = "#417B9C",
+                                "AB Observed"       = "#D81B60")) +
+  labs(x = NULL,
+       y = "Cigarette sales (10^5)",
+       color = NULL) +
+  ylim(0, 25) +
+  theme_cowplot() +
+  theme(legend.position = "bottom", legend.justification = "centre")
+
+```
+#FOR NIC SALES
+
+#PLOTTING
+see https://www.princeton.edu/~otorres/DID101.pdf slides for EXACTLY what to do 
+will use 3 time points for graph and change the labels
+
+use intercept and b1 coefficient (post) to get alberta line.
+
+#using existing figures from original manuscript (not the data)
+```{r}
+
+nicotine_df <- data.frame(
+  term = c("pre_vs_post_ban", "AB_vs_ON", "interaction", "constant"),
+  estimate = c(2.17e7, 1.23e7, -3.12e7, -2.03e7))
+
+nicotine_df
+```
+
+see https://www.princeton.edu/~otorres/DID101.pdf slides for EXACTLY what to do 
+will use 3 time points for graph and change the labels
+
+use intercept and b1 coefficient (post) to get alberta line.
+
+```{r}
+nic_b0 = 20300000	
+nic_b1 = 21700000	
+nic_b2 = 12300000
+nic_b3 = -31200000	
+```
+
+```{r}
+#alberta line starts w intercept and ends with intercept + b1. will do 3 timepoints for graph
+alberta_nic_obs = (c(nic_b0, nic_b0 + 0.5*nic_b1, nic_b0 + nic_b1))
+
+```
+
+use intercept and b2 coeff (treated) to get start of ontario line
+```{r}
+ontario_nic_cf = alberta_nic_obs + nic_b2
+
+#sanity check
+all.equal(ontario_nic_cf[3] - ontario_nic_cf[1], 
+          nic_b1, 
+          alberta_nic_obs[3] - alberta_nic_obs[1],
+          ontario_nic_cf[3] - ontario_nic_cf[1],
+          alberta_nic_obs[3] - alberta_nic_obs[1])
+
+```
+
+use b3 to find final point of ontario line
+
+```{r}
+ontario_nic_obs = ontario_nic_cf
+
+ontario_nic_obs[3] = ontario_nic_obs[3] + nic_b3
+```
+
+```{r}
+plot_df = data.frame(
+          "time" = 1:3, 
+          "AB_cig_obs" = alberta_nic_obs, 
+          "ON_cig_obs" = ontario_nic_obs, 
+          "ON_cig_cf" = ontario_nic_cf)
+
+str(plot_df)
+```
+
+#plot
+```{r}
+ggplot(plot_df, aes(x = time)) +
+  geom_line(aes(y = ON_cig_obs/(10^7), color = "ON Observed"),
+            linewidth = 1) +
+  geom_line(aes(y =ON_cig_cf/(10^7), color = "ON Counterfactual"),
+            linetype = "dashed", linewidth = 1) +
+  geom_line(aes(y =AB_cig_obs/(10^7), color = "AB Observed"),
+            linewidth = 1) +
+  geom_vline(xintercept = 2,
+             color = "black",
+             linewidth = 0.5) +
+  scale_x_continuous(limits = c(0.5, 3.5),
+                     breaks = c(1, 2, 3),
+                     labels = c("Pre-period", "Intervention", "Post-period"),
+                     expand = c(0, 0)) +
+  scale_color_manual(values = c("ON Observed"       = "#FFC107",
+                                "ON Counterfactual" = "#417B9C",
+                                "AB Observed"       = "#D81B60")) +
+  labs(x = NULL,
+       y = "Cigarette sales (10^7)",
+      color = NULL) +
+  ylim(1, 6) +
+  theme_cowplot() +
+  theme(legend.position = "bottom", legend.justification = "centre")
+
+```
+
+```{r}
+print(plot_df)
+```
+
